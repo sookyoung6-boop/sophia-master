@@ -426,6 +426,19 @@ body.spx-emp #spx-emp-nav{display:grid}
   .spx-two{display:grid;grid-template-columns:1fr 1fr;gap:0 40px;align-items:start}
   .spx-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 32px}
 }
+/* [v68] 넓은 화면 — 모니터 폭에 따라 콘텐츠 폭 단계 확장 (900↓ 기존 그대로) */
+@media(min-width:1200px){
+  .content{max-width:1120px}
+  .home-content{max-width:1280px}
+  body.spx-emp .content,body.spx-emp.spx-wide-page .content{max-width:1120px!important}
+  .spx-two{gap:0 56px}
+}
+@media(min-width:1600px){
+  .content{max-width:1440px}
+  .home-content{max-width:1560px}
+  body.spx-emp .content,body.spx-emp.spx-wide-page .content{max-width:1440px!important}
+  .spx-grid2{grid-template-columns:repeat(3,1fr)}
+}
 /* [v58] 모바일 세로 — 프로젝트 페이지 우측 잘림 보정 */
 @media(max-width:700px){
   #proj-content .add-row{flex-wrap:wrap}
@@ -7453,7 +7466,7 @@ function fbSaveSnapshot(){
 // 원칙 3: 수신은 3-way 병합 — 로컬 미저장 변경은 원격이 절대 덮지 못한다.
 // ═══════════════════════════════════════════════════════════════════
 const FB_ROOT='spextrum_v3'; // [v62] 온라인 전용 — 새 데이터 세대. v2는 읽기전용 화석(Rules로 쓰기 차단)
-const APP_VERSION=6701; // [v66.2] v67 롤백 — 기능은 v66.1과 동일, 버전 게이트 복구 위해 번호만 상향(6700 래칫 해제)
+const APP_VERSION=6900; // [v69] 공통보드 캘린더 '주간' 보기(주 단위·요일 칸 막대·담당자 둘째 줄, 월간과 토글) + v68 넓은 화면 대응 포함 — 읽기 전용 뷰, 동기화 엔진 미변경
 let _versionBlocked=false;
 
 // ═══ [v55] 영속 outbox — "서버가 승인하기 전의 내 변경"을 기기에 보관 ═══
@@ -11148,6 +11161,11 @@ let spxMyLaterOpen=false,spxMyDoneOpen=false,spxMyPartOpen=false,spxProjTab='all
 let spxMyPartFold={}; // [v62.1.5] 참여 프로젝트 접기 상태 (pid → 펼침 여부, 기본 접힘)
 function spxTogglePartFold(pid){spxMyPartFold[pid]=!spxMyPartFold[pid];spxRenderMy();}
 let spxCalProj='전체'; // [v59] 캘린더 프로젝트 필터 (가로/PC 전용)
+// [v69] 캘린더 '주간' 보기 (주 단위 막대형 — 일간 일정 시트 형식)
+let spxCalMode=prefGet('spxCalMode','week'); // 'week' | 'month'
+let spxWeekOff=0;                               // 이번 주 기준 몇 주 이동했는지
+let spxWeekDue=prefGet('spxWeekDue',true);      // 마감일만 있는 태스크 표시
+function setSpxCalMode(m){spxCalMode=m;prefSet('spxCalMode',m);spxRenderBoard();}
 function spxWide(){return window.innerWidth>=900;}
 let _spxRz;
 window.addEventListener('resize',function(){
@@ -11669,7 +11687,126 @@ function spxBoardAnnual(){
 }
 
 // 캘린더 · 회의 (통합 탭)
+// [v69] 캘린더 탭 — 주간 | 월간 토글
 function spxBoardCal(){
+  const tg='<div class="view-toggle" style="margin:10px 2px 2px;display:inline-flex;width:auto">'+
+    [['week','주간'],['month','월간']].map(function(v){
+      return '<button class="vt-btn'+(spxCalMode===v[0]?' on':'')+'" onclick="setSpxCalMode(\''+v[0]+'\')">'+v[1]+'</button>';
+    }).join('')+'</div>';
+  if(spxCalMode==='week'){
+    return tg+spxBoardCalWeek()+'<button class="spx-btn-lg" onclick="openAddMeeting()" style="margin-top:16px">＋ 회의 추가</button>';
+  }
+  return tg+spxBoardCalMonth();
+}
+// [v69] 주간 보기 — 주 단위로 끊고, 요일 칸 위에 일정 막대를 여러 날에 걸쳐 그림 (담당자는 막대 둘째 줄)
+function spxBoardCalWeek(){
+  const WEEKS=4, DAY=864e5;
+  const WD=['월요일','화요일','수요일','목요일','금요일','토요일','일요일'];
+  const today=spxToday();
+  const monday=function(d){const x=new Date(d);x.setHours(0,0,0,0);x.setDate(x.getDate()-((x.getDay()+6)%7));return x;};
+  const start=monday(today);start.setDate(start.getDate()+spxWeekOff*7);
+  const end=new Date(start);end.setDate(end.getDate()+WEEKS*7-1);
+  const fmt=function(d){return (d.getMonth()+1)+'월 '+d.getDate()+'일';};
+  const wide=spxWide();
+  if(!wide) spxCalProj='전체';
+  // ── 일정 수집 {s,e,title,sub,bg,c,bd,act,done}
+  const items=[];
+  spxAllTasks().forEach(function(x){
+    if(spxCalProj!=='전체'&&x.p.id!==spxCalProj) return;
+    const t=x.t;
+    const due=spxDue(t);
+    let st=t.startDate?parseLocalDate(t.startDate):null;if(st)st.setHours(0,0,0,0);
+    if(!st&&!due) return;
+    if(!st&&!spxWeekDue) return; // 마감일만 있는 태스크 숨김
+    let s=st||due, e=due||st; if(s>e){const tmp=s;s=e;e=tmp;}
+    if(e<start||s>end) return;
+    const col=COLORS[x.p.color]||COLORS.blue;
+    items.push({s:s,e:e,title:t.name||'(제목 없음)',sub:t.meta||x.p.name,tip:x.p.name+' · '+(t.name||''),
+      bg:col.tag,c:col.tagT||col.dot,bd:col.dot,done:!!t.done,
+      act:"openSidePanel('"+x.p.id+"','"+x.s.id+"','"+t.id+"')"});
+  });
+  (meetings||[]).forEach(function(m){
+    const d=spxMDate(m); if(!d||d<start||d>end) return;
+    items.push({s:d,e:d,title:m.title||'회의',sub:(m.time||'')+(m.attendees?' · '+m.attendees:''),tip:'회의 · '+(m.title||''),
+      bg:'#eae8e4',c:'#5f5e5a',bd:'#9c9a92',done:m.status==='완료',act:"openEditMeeting('"+m.id+"')"});
+  });
+  (campaigns||[]).forEach(function(c){
+    const ps=function(v){const mt=String(v||'').match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/);return mt?new Date(+mt[1],+mt[2]-1,+mt[3]):null;};
+    let s=ps(c.start),e=ps(c.end)||s; if(!s) return; if(e<start||s>end) return;
+    items.push({s:s,e:e,title:c.name,sub:'캠페인',tip:'캠페인 · '+c.name,bg:'#faeeda',c:'#854f0b',bd:'#ef9f27',done:c.status==='완료',act:''});
+  });
+  (projects||[]).filter(function(p){return p&&!p.archived&&p.launchDate&&(spxCalProj==='전체'||p.id===spxCalProj);}).forEach(function(p){
+    const d=parseLocalDate(p.launchDate); if(!d) return; d.setHours(0,0,0,0); if(d<start||d>end) return;
+    items.push({s:d,e:d,title:'🚀 '+p.name,sub:'출시·오픈',tip:'출시·오픈 · '+p.name,bg:'#e6f1fb',c:'#185fa5',bd:'#378add',done:false,act:"spxOpenProject('"+p.id+"')"});
+  });
+  // ── 상단 내비 + 필터
+  const projSel=wide?('<select class="spx-calsel" onchange="spxCalProj=this.value;spxRenderBoard()">'+
+    '<option value="전체"'+(spxCalProj==='전체'?' selected':'')+'>전체 프로젝트</option>'+
+    (projects||[]).filter(function(p){return p&&!p.archived;}).map(function(p){
+      return '<option value="'+p.id+'"'+(spxCalProj===p.id?' selected':'')+'>'+spxEsc(p.name)+'</option>';
+    }).join('')+'</select>'):'';
+  const nav='<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 2px 8px">'+
+    '<div style="display:flex;align-items:center;gap:8px">'+
+      '<button class="btn xs ghost" onclick="spxWeekOff--;spxRenderBoard()">‹</button>'+
+      '<span style="font-size:15px;font-weight:700">'+fmt(start)+' ~ '+fmt(end)+'</span>'+
+      '<button class="btn xs ghost" onclick="spxWeekOff++;spxRenderBoard()">›</button>'+
+      (spxWeekOff!==0?'<button class="btn xs ghost" onclick="spxWeekOff=0;spxRenderBoard()">이번 주</button>':'')+
+    '</div>'+
+    '<div style="display:flex;align-items:center;gap:10px">'+
+      '<label style="display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--text2);cursor:pointer">'+
+        '<input type="checkbox" '+(spxWeekDue?'checked':'')+' onchange="spxWeekDue=this.checked;prefSet(\'spxWeekDue\',spxWeekDue);spxRenderBoard()" style="accent-color:var(--text)">마감일만 있는 태스크</label>'+
+      projSel+'</div></div>';
+  // ── 주별 블록
+  let weeks='';
+  for(let w=0;w<WEEKS;w++){
+    const ws=new Date(start);ws.setDate(ws.getDate()+w*7);
+    const we=new Date(ws);we.setDate(we.getDate()+6);
+    const isThis=(ws.getTime()===monday(today).getTime());
+    // 이 주에 걸치는 일정 → 칸 위치 계산 후 줄(lane) 배치
+    const rows=items.filter(function(it){return !(it.e<ws||it.s>we);}).map(function(it){
+      const a=Math.max(0,Math.round((it.s-ws)/DAY)), b=Math.min(6,Math.round((it.e-ws)/DAY));
+      return {it:it,a:a,b:b,cutL:it.s<ws,cutR:it.e>we};
+    }).sort(function(x,y){return (x.a-y.a)||((y.b-y.a)-(x.b-x.a));});
+    const lanes=[];
+    rows.forEach(function(r){
+      let L=0;while(lanes[L]&&lanes[L].some(function(o){return !(r.b<o.a||r.a>o.b);}))L++;
+      (lanes[L]=lanes[L]||[]).push(r);r.lane=L;
+    });
+    const nL=Math.max(1,lanes.length);
+    let cells='';
+    for(let d=0;d<7;d++){
+      const day=new Date(ws);day.setDate(day.getDate()+d);
+      const isT=day.getTime()===today.getTime();
+      const wc=d===6?'#a32d2d':d===5?'#2b5a8a':'var(--text2)';
+      cells+='<div style="grid-column:'+(d+1)+';grid-row:1;z-index:1;text-align:center;padding:8px 2px 7px;border-bottom:1px solid var(--border)">'+
+        '<div style="font-size:11.5px;color:'+(isT?'#c0392b':'var(--text3)')+';font-family:var(--mono)">'+fmt(day)+'</div>'+
+        '<div style="font-size:12.5px;font-weight:'+(isT?'700':'600')+';color:'+(isT?'#c0392b':wc)+'">'+WD[d]+(isT?' · 오늘':'')+'</div></div>';
+      if(isT) cells+='<div style="grid-column:'+(d+1)+';grid-row:1 / span '+(nL+1)+';background:#fdf3f2;z-index:0"></div>';
+    }
+    let bars='';
+    rows.forEach(function(r){
+      const it=r.it;
+      bars+='<div '+(it.act?'onclick="'+it.act+'"':'')+' title="'+spxEsc(it.tip)+'" style="grid-column:'+(r.a+1)+' / '+(r.b+2)+';grid-row:'+(r.lane+2)+';z-index:1;margin:2px 3px;padding:4px 7px 5px;min-width:0;'+
+        'background:'+it.bg+';color:'+it.c+';border-left:3px solid '+(r.cutL?'transparent':it.bd)+';'+
+        'border-radius:'+(r.cutL?'0':'5px')+' '+(r.cutR?'0':'5px')+' '+(r.cutR?'0':'5px')+' '+(r.cutL?'0':'5px')+';'+
+        (it.act?'cursor:pointer;':'')+(it.done?'opacity:.45;':'')+'">'+
+        '<div style="font-size:12.5px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:keep-all;'+(it.done?'text-decoration:line-through':'')+'">'+(r.cutL?'… ':'')+spxEsc(String(it.title))+(r.cutR?' →':'')+'</div>'+
+        (it.sub?'<div style="font-size:11px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px">'+spxEsc(String(it.sub))+'</div>':'')+
+      '</div>';
+    });
+    if(!rows.length) bars='<div style="grid-column:1 / 8;grid-row:2;z-index:1;padding:14px 8px;text-align:center;font-size:12px;color:var(--text3)">일정 없음</div>';
+    weeks+='<div style="margin-top:'+(w?'16px':'4px')+'">'+
+      '<div style="display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:8px 8px 0 0;background:'+(isThis?'#1f6f4a':'#3c3b38')+';color:#fff;font-size:13px;font-weight:700">'+
+        fmt(ws)+' ~ '+fmt(we)+(isThis?'<span style="font-size:11px;font-weight:600;background:rgba(255,255,255,.22);padding:1px 8px;border-radius:10px">이번 주</span>':'')+
+        '<span style="margin-left:auto;font-size:11.5px;font-weight:500;opacity:.8">'+rows.length+'건</span></div>'+
+      '<div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-auto-rows:auto;border:1px solid var(--border);border-top:none;border-radius:0 0 8px 8px;padding-bottom:6px;'+
+        'background-color:var(--surface);background-image:linear-gradient(to right,var(--border) 1px,transparent 1px);background-size:calc(100% / 7) 100%;background-position:-1px 0">'+
+        cells+bars+'</div></div>';
+  }
+  return nav+'<div style="overflow-x:auto;-webkit-overflow-scrolling:touch"><div style="min-width:'+(wide?'0':'720px')+'">'+weeks+'</div></div>'+
+    '<div class="spx-tm" style="margin:8px 2px 0">막대 색 = 프로젝트 · 둘째 줄 = 담당자 · 시작일이 있는 태스크는 기간만큼 길게 그려집니다. 누르면 상세로 이동.</div>';
+}
+function spxBoardCalMonth(){
   const mn=['1월','2월','3월','4월','5월','6월','7월','8월','9월','10월','11월','12월'];
   const today=spxToday();
   // 날짜별 마커 수집
